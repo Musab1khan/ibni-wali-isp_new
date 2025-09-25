@@ -1,0 +1,120 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15
+    container_name: isp_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: isp_db
+      POSTGRES_USER: isp_user
+      POSTGRES_PASSWORD: isp_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - isp_network
+
+  # Redis for caching and sessions
+  redis:
+    image: redis:7-alpine
+    container_name: isp_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass redis_password
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - isp_network
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: isp_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://isp_user:isp_password@db:5432/isp_db
+      REDIS_URL: redis://:redis_password@redis:6379
+      SECRET_KEY: your-secret-key-here-change-in-production
+      DEBUG: "true"
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: "587"
+      SMTP_USER: your-email@gmail.com
+      SMTP_PASSWORD: your-app-password
+    volumes:
+      - ./backend:/app
+      - ./backend/logs:/app/logs
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+      - redis
+    networks:
+      - isp_network
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: isp_frontend
+    restart: unless-stopped
+    environment:
+      REACT_APP_API_URL: http://localhost:8000
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - isp_network
+
+  # Celery Worker (for background tasks)
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: isp_worker
+    restart: unless-stopped
+    command: celery -A app.core.celery worker --loglevel=info
+    environment:
+      DATABASE_URL: postgresql://isp_user:isp_password@db:5432/isp_db
+      REDIS_URL: redis://:redis_password@redis:6379
+      SECRET_KEY: your-secret-key-here-change-in-production
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - db
+      - redis
+    networks:
+      - isp_network
+
+  # Nginx (optional, for production)
+  nginx:
+    image: nginx:alpine
+    container_name: isp_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf
+      - ./docker/ssl:/etc/nginx/ssl
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - isp_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  isp_network:
+    driver: bridge
